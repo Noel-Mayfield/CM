@@ -1,0 +1,447 @@
+---
+title: "Cognitive Modelling exam"
+author: "hcb948"
+format: html
+embed-resources: true
+editor: visual
+date: 06/11/2026
+---
+
+```{r}
+library(rtdists)
+library(cmdstanr)
+library(tidyverse)
+data("rr98")
+#?rr98
+summary(rr98)
+```
+
+# Question 1
+
+## 1A
+
+First and foremost; we remove the 510 outlier trials:
+
+```{r}
+dat <- rr98 %>% filter(outlier == FALSE)
+```
+
+Now we can plot "light" responses by "source" and "instruction".
+
+```{r}
+#calculate proportions
+plotdf <- dat %>% group_by(condition = source:instruction,instruction) %>%
+  count(light = response=="light") %>%
+  mutate(light_prop = n/sum(n)) %>% filter(light == TRUE)
+
+
+```
+
+```{r}
+#plot
+plotdf %>% ggplot(aes(x=condition,y=light_prop, fill = instruction))+
+  geom_col()+
+  ylab("'light' response proportion")+
+  xlab("condition")+
+  geom_text(aes(label=round(light_prop,4)),vjust = 1)
+```
+
+## 1B
+
+The SDT model relies on two normal distributions in a 2-choice discrimination task, where each distributions belongs to it's respective stimulus-type for the subject to discriminate. The idea is, that each trial draws a latent decision variable "x" from the distribution of the given stimulus-type. Here; "d'" indicates the difference in means between the two distributions, and criterion "c" indicates the threshold x needs to cross for the subject to respond the 2. stimulus-type, in our case; "light".
+
+From the plot in 1A, we can expect that participants *can* discriminate sources, since "light" response proportion is respectively above and below 50% in "light" and "dark" conditions. We can also expect an effect of instruction, where "speed" seems to bring both sources closer to the 50% baseline level. The effect of instruction, however, seems much smaller than the effect of source, which can be derived by looking at the difference in light proportions by instruction within source, as compared to difference by source within instruction, where the latter is much larger.
+
+## 1C
+
+```{r}
+dat <- dat %>% mutate(
+  #dark_acc baseline
+  dark_speed = if_else(
+    source=="dark"&instruction=="speed",1,0),
+  light_acc = if_else(
+    source=="light"&instruction=="accuracy",1,0),
+  light_speed = if_else(
+    source=="light"&instruction=="speed",1,0)
+
+)
+
+#summary(dat) # as a sanity check; each dummy condition accounts for about 25% of trials
+```
+
+## 1D
+
+```{r}
+#let's make a binary resp to use as "y" in our stan model
+dat <- dat %>% mutate(
+  bin_resp = if_else(response=="light",1,0)
+)
+```
+
+```{r}
+#see appendix for STAN code
+sdt <- cmdstan_model("models/SDT.stan")
+```
+
+## 1E
+
+```{r}
+set.seed(76)
+sdt_fit <- sdt$sample(
+  data = list(
+    N = nrow(dat),
+    y = dat$bin_resp,
+    x1 = dat$dark_speed,
+    x2 = dat$light_acc,
+    x3 = dat$light_speed
+  ),
+  chains = 4,
+  parallel_chains = 4,
+  refresh = 1000,
+  iter_warmup = 1000,
+  iter_sampling = 1000
+)
+
+
+
+```
+
+```{r}
+sdtdf <- data.frame(sdt_fit$summary())
+sdtdf
+
+```
+
+From (Stanislaw, 1999) we now that $d'=\Phi^{-1}(H)-\Phi^{-1}(F)$ , where in our case; $\Phi^{-1}(H)$ is the z-score for the proportion of "light" responses in "light" trials, and $\Phi^{-1}(H)$ is the z-score for the proportion of "light" responses in "dark" trials. Luckily for us, this is exactly what our Stan model estimates! We wrote each dummy predictor to be the shift in z-score, where the total estimated z-score for each condition is given by dummy variable +baseline.
+
+**Perhaps a bit more explanation needed**
+
+```{r}
+#calculate the total z-scores for each condition
+sdtZ <- c(dark_acc = sdtdf[2,2], #simply baseline mean
+               dark_speed = sdtdf[3,2]+sdtdf[2,2], #dummy + baseline
+               light_acc = sdtdf[4,2]+sdtdf[2,2], #dummy + baseline
+               light_speed = sdtdf[5,2]+sdtdf[2,2]) #dummy + baseline
+
+#calulate d' within instruction-type
+dp_acc <- sdtZ["light_acc"] - sdtZ["dark_acc"]
+dp_speed <- sdtZ["light_speed"] - sdtZ["dark_speed"]
+```
+
+To calculate criterion "c" from z-scores, we can use another formula from (Stanislaw, 1999) ; $c = - 0.5(\Phi^{-1}(H)+\Phi^{-1}(F))$
+
+```{r}
+#calulate c within instruction-type
+c_acc <- -0.5*(sdtZ["light_acc"]+sdtZ["dark_acc"])
+c_speed <- -0.5*(sdtZ["light_speed"]+sdtZ["dark_speed"])
+```
+
+```{r}
+#fill table. perhaps in obs?
+```
+
+## 1F
+
+```{r}
+res <- 60 #resolution
+seq1 <- seq(-3+sdtZ["dark_acc"],3+sdtZ["dark_acc"],length.out=res)
+seq2 <- seq(-3+sdtZ["dark_speed"],3+sdtZ["dark_speed"],length.out=res)
+seq3 <- seq(-3+sdtZ["light_acc"],3+sdtZ["light_acc"],length.out=res)
+seq4 <- seq(-3+sdtZ["light_speed"],3+sdtZ["light_speed"],length.out=res)
+
+dens1 <- dnorm(seq1,sdtZ["dark_acc"])
+dens2 <- dnorm(seq2,sdtZ["dark_speed"])
+dens3 <- dnorm(seq3,sdtZ["light_acc"])
+dens4 <- dnorm(seq4,sdtZ["light_speed"])
+
+plot1 <- data.frame(x=seq1,y=dens1)
+plot2 <- data.frame(x=seq2,y=dens2)
+plot3 <- data.frame(x=seq3,y=dens3)
+plot4 <- data.frame(x=seq4,y=dens4)
+
+plotdf <- bind_rows(plot1,plot2,plot3,plot4)
+
+source <- as.factor(rep(c("dark","light"),each=res*2))
+instruction <- as.factor(rep(c("acc","speed","acc","speed"),each=res))
+
+plotdf <- bind_cols(plotdf,source = source, instruction = instruction)
+
+plotdf %>% filter(instruction=="acc") %>%
+  ggplot(aes(x=x,colour = source)) +
+  geom_line(aes(x= x, y= y))+
+  geom_vline(aes(xintercept=c_acc))+
+  labs(title = "accuracy")+
+  annotate("text", x = c_acc,y=0, label = round(c_acc,4), hjust = 1.2)+
+  xlab(aes(label="Decision criterion"))+
+  ylab((aes(label="Probability")))
+
+plotdf %>% filter(instruction=="speed") %>%
+  ggplot(aes(x=x,colour = source)) +
+  geom_line(aes(x= x, y= y))+
+  geom_vline(aes(xintercept=c_speed))+
+  labs(title = "speed")+
+  annotate("text", x = c_speed,y=0, label = round(c_speed,4), hjust = 1.2)+
+  xlab(aes(label="Decision criterion"))+
+  ylab((aes(label="Probability")))
+```
+
+# Question 2
+
+## 2A
+
+With complete pooling, we assume that the free parameter values are universal across subjects. This is indicated by our complete neglect of subject information in Question 1.
+
+With no pooling, we assume that no such universal parameter-values exist, and that parameters are fit independently to each individual.
+
+With partial pooling, we assume that individual parameters are drawn from universal distributions. This makes individual parameter estimates dependent on each other through their effects on estimation of their shared universal distributions.
+
+## 2B
+
+With no pooling, we are at a higher risk of over fitting to noise since we have no information on what each individuals parameters should be, besides their trials and our set priors.
+
+With partial pooling, we have the added information of the most likely distributions from which individual parameters are drawn. From this, we would expect a "shrinkage" of individuals parameters towards the means of their universal distributions. This provides a worse fit to individual observations, but a better fit to unobserved data, known as Stein's paradox.
+
+## 2C
+
+```{r}
+dat %>% group_by(id) %>%
+  count()
+#3 subjects 
+# about 8k trials pr. subject. not equally distributed
+```
+
+The data set contains about 24 thousand trials, somewhat evenly split among the 3 participants. From this, we can expect more uncertainty in the shared hyperparameters, and less uncertainty in the individual parameters, since the number of trials heavily outweighs the number of participants.
+
+## 2D
+
+With MLE, parameter estimates should be interpreted as the parameters which provides the highest likelihood of the observed data (our solver could find).
+
+With the Bayesian perspective, parameter estimates should be interpreted as samplings of the parameters posterior distributions, where the density of the sampling at given parameter values is proportional to the likelihood of those values, weighted by our chosen priors.
+
+# Question 3
+
+```{r}
+jf <- dat %>% filter(id=="jf")
+```
+
+## 3A
+
+LBA allows us to model reaction times (RT). This seems quite relevant in modelling the "speed/accuracy" tradeoff introduced by instruction-type.
+
+## 3B
+
+SDT assumes that each trial generates a stochastic decision variable drawn from the normal distribution of the given source-type. From this, all randomness in SDT is represented by the decision variable, and the model becomes completely deterministic once this variable has been drawn.
+
+LBA assumes that each trial generates a stochastic starting point drawn from a uniform distribution, and stochastic drift rates for each response-type drawn from their respective normal distributions with differing means and shared variance. From this, randomness in LBA is represented by drift rates and shared starting point of response accumulators.
+
+## 3C
+
+```{r}
+jf <- dat %>% filter(id=="jf")
+#generate response variable
+jf <- jf %>% mutate(
+  LBA_resp = if_else(correct,1,2)
+  #this is how dLBA want the response from what i can read. Here; 1 = correct.
+) %>% select(-response) #make sure dLBA doesn't use the original response column
+
+```
+
+```{r}
+LBA_obj <- function(params,data1){
+  if (any(c(params["t0"],params["A"],params["b"])<0))
+  {return(1e6)} #lower bounds
+  if (params["A"] > params["b"])
+  {return(1e6)} #logical bound
+  if(params["t0"]> min(data1[,"rt"]))
+  {return(1e6)} #upper bounds
+  
+  data_dark <- data1 %>% filter(source=="dark")
+  data_light <- data1 %>% filter(source=="light")
+  
+  log_lik <- -sum(c(
+    log(#dark
+      dLBA(silent = TRUE,rt = data_dark[,"rt"],
+         response = data_dark[,"LBA_resp"],
+         A = params["A"], b=params["b"],
+         t0 = params["t0"], 
+         mean_v = c(params["v_dark"],params["v_incorr"]),
+         sd_v = 1)),
+    log(#light
+      dLBA(silent = TRUE,rt = data_light[,"rt"],
+         response = data_light[,"LBA_resp"],
+         A = params["A"], b=params["b"],
+         t0 = params["t0"], 
+         mean_v = c(params["v_light"],params["v_incorr"]),
+         sd_v = 1)))
+    )
+  
+  return(log_lik)
+}
+```
+
+## 3D
+
+```{r}
+nested_LBA_obj <- function(params,data1){
+  if (any(c(params["t0"],params["A"],params["b_acc"],params["b_speed"])<0))
+  {return(1e6)} #lower bounds
+  if (params["A"]>params["b_acc"]|params["A"]>params["b_speed"])
+  {return(1e6)} #logical bound
+  if(params["t0"]> min(data1[,"rt"]))
+  {return(1e6)} #upper bounds
+  
+  data_dark_acc <- data1 %>% filter(
+    source=="dark"&instruction=="accuracy")
+  data_dark_speed <- data1 %>% filter(
+    source=="dark"&instruction=="speed")
+  data_light_acc <- data1 %>% filter(
+    source=="light"&instruction=="accuracy")
+  data_light_speed <- data1 %>% filter(
+    source=="light"&instruction=="speed")
+  
+
+  log_lik <- -sum(c(
+    log(#dark_acc
+      dLBA(silent = TRUE,rt = data_dark_acc[,"rt"],
+         response = data_dark_acc[,"LBA_resp"],
+         A = params["A"], b=params["b_acc"],
+         t0 = params["t0"], 
+         mean_v = c(params["v_dark"],params["v_incorr"]),
+         sd_v = 1)),
+    log(#dark_speed
+      dLBA(silent = TRUE,rt = data_dark_speed[,"rt"],
+         response = data_dark_speed[,"LBA_resp"],
+         A = params["A"], b=params["b_speed"],
+         t0 = params["t0"], 
+         mean_v = c(params["v_dark"],params["v_incorr"]),
+         sd_v = 1)),
+    log(#ligth_acc
+      dLBA(silent = TRUE,rt = data_light_acc[,"rt"],
+         response = data_light_acc[,"LBA_resp"],
+         A = params["A"], b=params["b_acc"],
+         t0 = params["t0"], 
+         mean_v = c(params["v_light"],params["v_incorr"]),
+         sd_v = 1)),
+    log(#light_speed
+      dLBA(silent = TRUE,rt = data_light_speed[,"rt"],
+         response = data_light_speed[,"LBA_resp"],
+         A = params["A"], b=params["b_speed"],
+         t0 = params["t0"], 
+         mean_v = c(params["v_light"],params["v_incorr"]),
+         sd_v = 1)))
+    )
+  
+  return(log_lik)
+}
+```
+
+## 3E
+
+v; no constraints
+
+b; above 0
+
+t0; above 0, below the lowest observed rt
+
+A; above 0, below b
+
+## 3F
+
+define startparameters.
+
+jf's mean rt was about 0.5 seconds, so we initialize both correct drift-rates to $2\cdot b$ . From this, we let the solver figure out itself where the incorrect drift-rate should be relative to the correct ones to best explain the observed correct/incorrect proportions.
+
+```{r}
+startparams <- c(
+  v_dark = 2,
+  v_light = 2,
+  v_incorr = 0,
+  b = 1,
+  t0 = min(jf$rt)/2,
+  A = 0.5 #b/2
+)
+
+nested_startparams <-c(
+  v_dark = 2,
+  v_light = 2,
+  v_incorr = 0,
+  b_acc = 1,
+  b_speed = 1,
+  t0 = min(jf$rt)/2,
+  A = 0.5 #b/2
+)
+
+LBA_obj(startparams,jf)
+nested_LBA_obj(nested_startparams,jf)
+#as a sanity check; both return the same log_lik on startparams
+```
+
+```{r}
+set.seed(76)
+LBA_fit <- optim(
+  par = startparams,
+  fn = LBA_obj,
+  data = jf,
+  control = list(maxit=5000))
+
+nested_LBA_fit <-optim(
+  par = nested_startparams,
+  fn = nested_LBA_obj,
+  data = jf,
+  control = list(maxit=5000))
+
+LBA_fit
+nested_LBA_fit #astronomical improvement!!!
+```
+
+```{r}
+jf %>% group_by(source) %>%
+  summarise(
+    meanrt = mean(rt),
+    meancorr = mean(LBA_resp)
+  )
+```
+
+```{r}
+summary(jf)
+```
+
+v_dark $\approx$ v_light is reasonable, as jf had about the same mean rt and correctness in both source-types.
+
+v_incorr seems reasonably far away from the correct drift-rates, given the overall proportion of correct/incorrect trials and a fixed drift SD of 1 for all accumulators.
+
+b_acc \> b_speed is reasonable, since we expect accurate responses to be slower by the accuracy/speed trade off.
+
+A $t_{0}$ between 100-200ms seems be reasonable. I can't imagine it taking much longer to encode the stimulus or input a response.
+
+Anything within our constraints would be reasonable for A, as it depends on how much variation in rt jf had, and how much of that randomness the drift SD can account for.
+
+# Question 4
+
+## 4A
+
+AIC is designed to account for bias/variance tradeoff, where bias is systematic deviation from the observed data, most present in models with low complexity/parameters. Variance on the other hand, increases with model complexity, and describes how much the model varies between fits to new data.
+
+The idea is, that with more parameters, the model fits increasingly to noise in the observed data. From this, we can get an idea of whether or not nested parameters are justified, by checking if they sufficiently increase the likelihood of the fit, which would not happen if our previous prediction error was due to noise in the observed data.
+
+## 4B
+
+From FL we have
+
+$AIC = -2\ln L(\hat{\theta}|y, \space M)+2K$ , where $L(\hat{\theta}|y, \space M)$ is our Maximum Likelihood and $K$ is the number of parameters in model $M$ .
+
+By the negation of Likelihood in this formula, we would like to minimize the AIC score of our models, and the number of parameters then becomes a penalty.
+
+Since our solver minimizes the negative log likelihood, we can ignore the negation in the formula by using the values generated from optim.
+
+```{r}
+general_ICA <- 2*(LBA_fit$value)+2*length(LBA_fit$par)
+nested_ICA <- 2*(nested_LBA_fit$value)+2*length(nested_LBA_fit$par)
+
+general_ICA
+nested_ICA
+```
+
+From this we can see that the increase in parameters of our nested model is completely justified!
+
+From this, we can conclude that knowing instruction-type provides additional information, that systematically affects the observed data beyond noise.
